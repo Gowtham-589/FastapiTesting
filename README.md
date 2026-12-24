@@ -29,7 +29,6 @@ credential stays on the server. Live mode allows 20 requests per hour by default
 `TASK18_LIMIT` to change the count. Do not commit `.env`.
 
 ## API
-
 - `GET /config`: exposes demo/live mode; only demo mode returns its disposable key.
 - `POST /sessions`: create a chat session.
 - `GET /sessions`: list sessions.
