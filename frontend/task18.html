@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay Chat</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 "Segoe UI", Arial, sans-serif; color: #18304b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f3f6fa; }
+    main { width: min(960px, 94vw); margin: 5vh auto; }
+    header, .toolbar, form { display: flex; align-items: center; gap: 12px; }
+    header { justify-content: space-between; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 28px; }
+    button, select, textarea, input { font: inherit; }
+    button { border: 0; border-radius: 8px; padding: 10px 15px; background: #176b60; color: white; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    select, textarea, input { width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 11px; background: white; color: inherit; }
+    .toolbar { margin: 16px 0; }
+    .toolbar select { flex: 1; }
+    section { border: 1px solid #d4dce6; border-radius: 12px; background: white; padding: 20px; margin-top: 16px; }
+    #messages { display: grid; gap: 12px; min-height: 150px; max-height: 48vh; overflow: auto; }
+    .message { white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 9px; padding: 12px 14px; background: #eef3f8; }
+    .message.assistant { background: #e5f3ef; }
+    .role { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 700; text-transform: uppercase; color: #577086; }
+    [hidden] { display: none !important; }
+    form { align-items: stretch; margin-top: 16px; }
+    textarea { min-height: 78px; resize: vertical; }
+    #status, #usage { color: #64748b; font-size: 13px; }
+    #status { min-height: 20px; }
+    #credentials { display: flex; gap: 12px; align-items: center; }
+    #credentials input { max-width: 360px; }
+    @media (max-width: 640px) {
+      header, form, #credentials { align-items: stretch; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Relay Chat</h1>
+        <div id="usage">Loading configuration…</div>
+      </div>
+      <button id="new-session" type="button" disabled>New session</button>
+    </header>
+    <div id="credentials" hidden>
+      <label for="api-key">API key</label>
+      <input id="api-key" type="password" autocomplete="off" placeholder="Enter TASK18_KEY">
+      <button id="connect" type="button">Connect</button>
+    </div>
+    <div class="toolbar">
+      <select id="sessions" aria-label="Chat sessions" disabled>
+        <option value="">No sessions</option>
+      </select>
+      <button id="delete-session" type="button" disabled>Delete</button>
+    </div>
+    <section>
+      <div id="messages" aria-live="polite"></div>
+      <form id="chat-form">
+        <textarea id="prompt" maxlength="12000" placeholder="Write a message…" required></textarea>
+        <button id="send" type="submit" disabled>Send</button>
+      </form>
+      <p id="status" role="status"></p>
+    </section>
+  </main>
+  <script>
+    const sessions = document.querySelector("#sessions");
+    const messages = document.querySelector("#messages");
+    const promptBox = document.querySelector("#prompt");
+    const sendButton = document.querySelector("#send");
+    const newButton = document.querySelector("#new-session");
+    const deleteButton = document.querySelector("#delete-session");
+    const status = document.querySelector("#status");
+    const usage = document.querySelector("#usage");
+    const credentials = document.querySelector("#credentials");
+    const keyBox = document.querySelector("#api-key");
+    let apiKey = "";
+    let activeSession = "";
+
+    async function api(path, options = {}) {
+      const headers = new Headers(options.headers || {});
+      headers.set("x-api-key", apiKey);
+      const response = await fetch(path, { ...options, headers });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+      }
+      return response;
+    }
+
+    function appendMessage(role, content) {
+      const article = document.createElement("article");
+      article.className = `message ${role}`;
+      const label = document.createElement("span");
+      label.className = "role";
+      label.textContent = role;
+      const text = document.createElement("span");
+      text.textContent = content;
+      article.append(label, text);
+      messages.append(article);
+      messages.scrollTop = messages.scrollHeight;
+      return text;
+    }
+
+    async function refreshSessions(selected = activeSession) {
+      const response = await api("/sessions");
+      const items = await response.json();
+      sessions.replaceChildren();
+      for (const item of items) {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.title || `Session ${item.id.slice(0, 8)}`;
+        sessions.append(option);
+      }
+      activeSession = items.some(item => item.id === selected) ? selected : (items[0]?.id || "");
+      sessions.value = activeSession;
+      sessions.disabled = !items.length;
+      sendButton.disabled = !activeSession;
+      deleteButton.disabled = !activeSession;
+      if (activeSession) await loadMessages(activeSession);
+      else {
+        messages.replaceChildren();
+        usage.textContent = "Create a session to start.";
+      }
+    }
+
+    async function loadMessages(sessionId) {
+      const response = await api(`/sessions/${encodeURIComponent(sessionId)}/messages`);
+      messages.replaceChildren();
+      for (const item of await response.json()) appendMessage(item.role, item.content);
+      const usageResponse = await api(`/sessions/${encodeURIComponent(sessionId)}/usage`);
+      const totals = await usageResponse.json();
+      const cost = Number(totals.estimated_cost_usd || 0).toFixed(6);
+      usage.textContent = `${totals.total_tokens} tokens · $${cost}`;
+    }
+
+    async function connect() {
+      if (!apiKey) {
+        status.textContent = "Enter the API key configured as TASK18_KEY.";
+        return;
+      }
+      try {
+        await refreshSessions();
+        credentials.hidden = true;
+        newButton.disabled = false;
+        status.textContent = "Connected.";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    document.querySelector("#connect").addEventListener("click", () => {
+      apiKey = keyBox.value.trim();
+      connect();
+    });
+
+    document.querySelector("#new-session").addEventListener("click", async () => {
+      try {
+        const response = await api("/sessions", { method: "POST" });
+        const session = await response.json();
+        await refreshSessions(session.id);
+        status.textContent = "Session created.";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    });
+
+    sessions.addEventListener("change", async () => {
+      activeSession = sessions.value;
+      messages.replaceChildren();
+      try {
+        await loadMessages(activeSession);
+        status.textContent = "";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    });
+
+    deleteButton.addEventListener("click", async () => {
+      if (!activeSession) return;
+      try {
+        await api(`/sessions/${encodeURIComponent(activeSession)}`, { method: "DELETE" });
+        activeSession = "";
+        await refreshSessions();
+        status.textContent = "Session deleted.";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    });
+
+    document.querySelector("#chat-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!activeSession || !promptBox.value.trim()) return;
+      const content = promptBox.value;
+      promptBox.value = "";
+      appendMessage("user", content);
+      const reply = appendMessage("assistant", "");
+      sendButton.disabled = true;
+      status.textContent = "Generating…";
+      try {
+        const response = await api(`/sessions/${encodeURIComponent(activeSession)}/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content })
+        });
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          reply.textContent += decoder.decode(value, { stream: true });
+        }
+        reply.textContent += decoder.decode();
+        await loadMessages(activeSession);
+        status.textContent = "Reply complete.";
+      } catch (error) {
+        reply.textContent = error.message;
+        status.textContent = "Request failed.";
+      } finally {
+        sendButton.disabled = !activeSession;
+      }
+    });
+
+    async function initialize() {
+      try {
+        const response = await fetch("/config");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const config = await response.json();
+        if (config.live) {
+          credentials.hidden = false;
+          usage.textContent = "Live Gemini mode. Enter your TASK18_KEY.";
+          status.textContent = "The Gemini key stays on the server.";
+        } else {
+          apiKey = config.key;
+          await connect();
+        }
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    initialize();
+  </script>
+</body>
+</html>
